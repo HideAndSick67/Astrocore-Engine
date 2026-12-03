@@ -12,6 +12,7 @@ pub struct ProjectedLight {
     pub color: Color,
     pub radius: f32,
     pub energy: f32,
+    pub softness: f32,
 }
 
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

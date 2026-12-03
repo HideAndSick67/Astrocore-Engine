@@ -6,6 +6,7 @@ mod apertures;
 mod audio;
 mod input;
 mod lighting;
+mod projected_lights;
 mod rich_text;
 mod sprite;
 mod textures;

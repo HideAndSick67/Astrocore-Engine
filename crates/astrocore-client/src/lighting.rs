@@ -387,7 +387,7 @@ pub(crate) fn update_lighting(
     // Это уже спроецированные точки: исходная сущность соседнего
     // этажа не обязана быть в PVS клиента.
     if let Some(projected) = world.get::<ProjectedLights>(map) {
-        let mut near: Vec<_> = projected.lights.iter().enumerate().filter(|(_, sample)| {
+        let mut near: Vec<_> = projected.lights.iter().copied().filter(|sample| {
             let away = (sample.position - center).abs();
             sample.z == eye.level
                 && sample.radius.is_finite()
@@ -397,14 +397,16 @@ pub(crate) fn update_lighting(
                 && away.x <= half.x + sample.radius
                 && away.y <= half.y + sample.radius
         }).collect();
-        near.sort_by(|(_, a), (_, b)| b.energy.total_cmp(&a.energy));
-        for (index, sample) in near.into_iter().take(6) {
+        crate::projected_lights::limit(&mut near, 6);
+        for (index, sample) in near.into_iter().enumerate() {
             lamps.push(Lamp {
                 id: LampKey::Projection(index),
                 light: PointLight {
                     color: sample.color,
                     radius: sample.radius.min(MAX_LIGHT_RADIUS),
                     energy: sample.energy,
+                    softness: sample.softness,
+                    cast_shadows: false,
                     ..Default::default()
                 },
                 position: sample.position,
