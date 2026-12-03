@@ -1,0 +1,167 @@
+//! Композиция одной нижней палубы через клеточную маску (ADR-0029).
+//! Существующий рендер рисует нижний этаж в отдельную текстуру, которую
+//! камера игрока читает только на прямоугольниках открытых верхних клеток.
+
+use std::collections::{HashMap, HashSet};
+
+use astrocore_map::ApertureView;
+use bevy::asset::{AssetPath, embedded_asset, embedded_path};
+use bevy::camera::{ClearColorConfig, RenderTarget, visibility::RenderLayers};
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, TextureFormat};
+use bevy::shader::ShaderRef;
+use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin};
+use bevy::window::PrimaryWindow;
+
+use crate::{
+    Game,
+    view::{Eye, TILE_DEPTH, WorldCamera, world_projection},
+};
+
+pub(crate) const LOWER_LAYER: usize = 2;
+pub(crate) const PORTAL_LAYER: usize = 3;
+
+#[derive(Component)]
+struct LowerCamera;
+
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+struct PortalMaterial {
+    #[texture(0)]
+    #[sampler(1)]
+    below: Handle<Image>,
+    #[uniform(2)]
+    screen: Vec4,
+}
+
+impl Material2d for PortalMaterial {
+    fn fragment_shader() -> ShaderRef {
+        ShaderRef::Path(
+            AssetPath::from_path_buf(embedded_path!("aperture.wesl")).with_source("embedded"),
+        )
+    }
+
+    fn alpha_mode(&self) -> AlphaMode2d {
+        AlphaMode2d::Blend
+    }
+}
+
+#[derive(Resource)]
+struct Composition {
+    image: Handle<Image>,
+    material: Handle<PortalMaterial>,
+    cell: Handle<Mesh>,
+    size: UVec2,
+    openings: HashMap<IVec2, Entity>,
+}
+
+fn image(size: UVec2) -> Image {
+    Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None)
+}
+
+fn spawn(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<PortalMaterial>>,
+) {
+    let size = UVec2::ONE;
+    let image = images.add(image(size));
+    let cell = meshes.add(Rectangle::new(1.0, 1.0));
+    let material = materials.add(PortalMaterial {
+        below: image.clone(),
+        screen: Vec4::ONE,
+    });
+    commands.spawn((
+        LowerCamera,
+        Camera2d,
+        Camera {
+            is_active: false,
+            order: -2,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+        RenderTarget::Image(image.clone().into()),
+        world_projection(),
+        RenderLayers::layer(LOWER_LAYER),
+    ));
+    commands.insert_resource(Composition {
+        image,
+        material,
+        cell,
+        size,
+        openings: HashMap::new(),
+    });
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn compose(
+    mut commands: Commands,
+    game: Res<Game>,
+    eye: Res<Eye>,
+    world_camera: Single<(&Transform, &Projection), (With<WorldCamera>, Without<LowerCamera>)>,
+    mut below: Single<(&mut Camera, &mut Transform, &mut Projection), With<LowerCamera>>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    mut composition: ResMut<Composition>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<PortalMaterial>>,
+) {
+    let (main_transform, main_projection) = *world_camera;
+    let (camera, transform, projection) = &mut *below;
+    let mut visible = HashSet::new();
+    let world = &game.0;
+    if let Some(window) = window
+        && let Some(aperture) = eye.map.and_then(|map| ApertureView::new(world, map, eye.level))
+    {
+        let size = window.physical_size().max(UVec2::ONE);
+        if size != composition.size {
+            let _ = images.insert(&composition.image, image(size));
+            if let Some(material) = materials.get_mut(&composition.material) {
+                material.screen = size.as_vec2().extend(0.0).extend(0.0);
+            }
+            composition.size = size;
+        }
+        **transform = *main_transform;
+        **projection = main_projection.clone();
+        let center = main_transform.translation.truncate();
+        let half = eye.view_half_extents(size.x as f32 / size.y as f32).min(Vec2::splat(64.0));
+        let min = (center - half).floor().as_ivec2();
+        let max = (center + half).floor().as_ivec2();
+        for x in min.x..=max.x {
+            for y in min.y..=max.y {
+                let cell = IVec2::new(x, y);
+                let middle = cell.as_vec2() + Vec2::splat(0.5);
+                if aperture.contains(world, middle) {
+                    visible.insert(cell);
+                }
+            }
+        }
+    }
+    camera.is_active = !visible.is_empty();
+    for cell in &visible {
+        if composition.openings.contains_key(cell) {
+            continue;
+        }
+        let at = cell.as_vec2() + Vec2::splat(0.5);
+        let entity = commands.spawn((
+            Mesh2d(composition.cell.clone()),
+            MeshMaterial2d(composition.material.clone()),
+            Transform::from_xyz(at.x, at.y, TILE_DEPTH - 1.0),
+            RenderLayers::layer(PORTAL_LAYER),
+        )).id();
+        composition.openings.insert(*cell, entity);
+    }
+    composition.openings.retain(|cell, entity| {
+        let keep = visible.contains(cell);
+        if !keep {
+            commands.entity(*entity).despawn();
+        }
+        keep
+    });
+}
+
+pub(crate) fn build(app: &mut App) {
+    embedded_asset!(app, "aperture.wesl");
+    app.add_plugins(Material2dPlugin::<PortalMaterial>::default())
+        .add_systems(Startup, spawn)
+        .add_systems(Update, compose.after(crate::view::apply_eye));
+}

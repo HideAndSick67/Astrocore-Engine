@@ -2,6 +2,7 @@
 //! и контейнеры. Образец — `Robust.Shared/Map`, `SharedTransformSystem`, `SharedMapSystem`
 //! и `Robust.Shared/Containers`; этажи Z встроены в координаты и гриды (ADR-0015).
 
+mod apertures;
 mod container;
 mod coords;
 mod grid;
@@ -15,6 +16,7 @@ mod traversal;
 use astrocore_ecs::{GamePlugin, RegistryWorldExt};
 use bevy_ecs::world::World;
 
+pub use apertures::{ApertureView, LevelApertures};
 pub use container::{
     CONTAINER_COMPONENT, Container, ContainerError, ContainerGettingInsertedAttempt,
     ContainerGettingRemovedAttempt, ContainerIsInsertingAttempt, ContainerIsRemovingAttempt,

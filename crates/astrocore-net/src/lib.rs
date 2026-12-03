@@ -20,7 +20,7 @@ mod visibility;
 
 use astrocore_console::ConsolePlugin;
 use astrocore_ecs::{GamePlugin, GameWorldExt, MetaData, PreUpdate, RegistryWorldExt, Sync};
-use astrocore_map::{ContainerManager, Map, MapGrid, MapPlugin, Transform};
+use astrocore_map::{ContainerManager, LevelApertures, Map, MapGrid, MapPlugin, Transform};
 use bevy_ecs::schedule::{IntoScheduleConfigs, Schedules};
 use bevy_ecs::world::World;
 
@@ -76,6 +76,7 @@ fn register_engine_components(world: &mut World) {
     world.register_net_component::<Transform>();
     world.register_net_component::<Map>();
     world.register_net_component::<MapGrid>();
+    world.register_net_serde::<LevelApertures>();
     world.register_net_component::<ContainerManager>();
     world.register_data_component::<Appearance>();
     world.register_net_component::<Appearance>();

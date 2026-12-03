@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use astrocore_ecs::EventWorldExt;
-use astrocore_map::{Map, MapGrid, MoveEvent, Transform, TransformWorldExt};
+use astrocore_map::{ApertureView, Map, MapGrid, MoveEvent, Transform, TransformWorldExt};
 
 use crate::visibility::VisibilityLayers;
 use astrocore_math::Vec2;
@@ -242,6 +242,7 @@ fn push_cells(
     center: Vec2,
     z: i16,
     range: f32,
+    admit: impl Fn(Entity) -> bool,
     out: &mut Visible,
 ) {
     let min = PvsCell::containing(root, center - Vec2::splat(range), z);
@@ -255,7 +256,9 @@ fn push_cells(
     cells.sort_by_key(|(x, y)| (x - middle.x).abs().max((y - middle.y).abs()));
     for (x, y) in cells {
         for &entity in index.cell(PvsCell { root, x, y, z }) {
-            out.push_group(world, entity, true, sight);
+            if admit(entity) {
+                out.push_group(world, entity, true, sight);
+            }
         }
     }
 }
@@ -275,18 +278,47 @@ pub fn collect_visible(world: &World, index: &PvsIndex, view: &View, out: &mut V
     for &grid in map.grids() {
         out.push_group(world, grid, false, &sight);
     }
+    let aperture = ApertureView::new(world, view.map, view.level);
+    collect_floor(world, index, view, &sight, map, view.level, |_| true, out);
+    if let Some(aperture) = aperture {
+        let in_aperture = |entity| {
+            world.world_transform(entity).is_some_and(|at| {
+                at.level == aperture.lower
+                    && (at.position - view.position).abs().max_element() <= view.range
+                    && aperture.contains(world, at.position.floor() + Vec2::splat(0.5))
+            })
+        };
+        collect_floor(world, index, view, &sight, map, aperture.lower, in_aperture, out);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_floor(
+    world: &World,
+    index: &PvsIndex,
+    view: &View,
+    sight: &Sight,
+    map: &Map,
+    level: i16,
+    admit: impl Fn(Entity) -> bool,
+    out: &mut Visible,
+) {
     push_cells(
         world,
-        &sight,
+        sight,
         index,
         view.map,
         view.position,
-        view.level,
+        level,
         view.range,
+        &admit,
         out,
     );
     for &grid in map.grids() {
         let Some(placement) = world.world_transform(grid) else {
+            continue;
+        };
+        let Some(local_level) = level.checked_sub(placement.level) else {
             continue;
         };
         // Квадрат видимости в координатах повёрнутого грида покрывается квадратом побольше.
@@ -297,12 +329,13 @@ pub fn collect_visible(world: &World, index: &PvsIndex, view: &View, out: &mut V
         };
         push_cells(
             world,
-            &sight,
+            sight,
             index,
             grid,
             placement.to_local(view.position),
-            view.level - placement.level,
+            local_level,
             range,
+            &admit,
             out,
         );
     }

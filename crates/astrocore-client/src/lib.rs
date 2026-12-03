@@ -2,6 +2,7 @@
 //! сервера, отрисовка спрайтов RSI и тайлов, камера за игроком, ввод с клавиатуры.
 //! Образец — `Robust.Client` (спрайты, глаз, ввод).
 
+mod apertures;
 mod audio;
 mod input;
 mod lighting;
@@ -128,6 +129,7 @@ impl Plugin for ClientPlugin {
     fn build(&self, app: &mut App) {
         lighting::build(app);
         unshaded::build(app);
+        apertures::build(app);
         windows::build(app);
         rich_text::build(app);
         app.init_resource::<Views>()

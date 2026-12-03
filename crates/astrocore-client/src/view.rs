@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use astrocore_ecs::{GameTick, GameTime};
 use astrocore_loc::EntityNameWorldExt;
 use astrocore_map::{
-    CHUNK_SIZE, ChunkPos, Map, MapGrid, TileCoord, TileDefinitions, Transform as GameTransform,
+    ApertureView, CHUNK_SIZE, ChunkPos, Map, MapGrid, TileCoord, TileDefinitions, Transform as GameTransform,
     TransformWorldExt, WorldTransform,
 };
 use astrocore_math::Angle;
@@ -23,6 +23,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_ecs::change_detection::Tick;
 
 use crate::Game;
+use crate::apertures::{LOWER_LAYER, PORTAL_LAYER};
 use crate::sprite::{LayerSource, Sprite as GameSprite};
 use crate::textures::{PIXELS_PER_TILE, StateTexture, Textures, rsi_direction};
 use crate::unshaded::UNSHADED_LAYER;
@@ -32,13 +33,14 @@ use bevy::camera::visibility::RenderLayers;
 pub const VIEW_TILES: f32 = 15.0;
 
 /// Глубина тайлов: ниже любых спрайтов.
-const TILE_DEPTH: f32 = -500.0;
+pub(crate) const TILE_DEPTH: f32 = -500.0;
 
 /// Спрайт сущности игры в мире отрисовки.
 #[derive(Component)]
 pub(crate) struct EntityView {
     /// Отметка изменения компонента `Sprite`, по которой построены слои.
     built: Option<Tick>,
+    below: bool,
     /// Положение на прошлом такте мира и на текущем: между ними кадры сглаживают движение.
     from: Vec2,
     to: Vec2,
@@ -54,10 +56,11 @@ pub(crate) struct EntityView {
 const TELEPORT_DISTANCE: f32 = 2.0;
 
 impl EntityView {
-    fn new(target: &Transform, tick: GameTick) -> Self {
+    fn new(target: &Transform, tick: GameTick, below: bool) -> Self {
         let position = target.translation.truncate();
         Self {
             built: None,
+            below,
             from: position,
             to: position,
             tick,
@@ -108,6 +111,7 @@ pub(crate) struct ChunkView;
 #[derive(Resource, Default)]
 pub struct Views {
     entities: HashMap<bevy_ecs::entity::Entity, Entity>,
+    lower_entities: HashSet<bevy_ecs::entity::Entity>,
     chunks: HashMap<(bevy_ecs::entity::Entity, ChunkPos), (Entity, astrocore_ecs::GameTick)>,
     /// Декодированные картинки тайлов: номер определения → пиксели RGBA и ширина.
     tiles: HashMap<u16, Option<(Vec<u8>, u32)>>,
@@ -130,7 +134,8 @@ impl Views {
 
     /// Сущности игры и их изображения.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (bevy_ecs::entity::Entity, Entity)> + '_ {
-        self.entities.iter().map(|(entity, view)| (*entity, *view))
+        self.entities.iter().filter(|(entity, _)| !self.lower_entities.contains(entity))
+            .map(|(entity, view)| (*entity, *view))
     }
 
     /// Сколько чанков гридов сейчас нарисовано.
@@ -221,7 +226,7 @@ pub(crate) fn world_projection() -> Projection {
 }
 
 pub(crate) fn spawn_camera(mut commands: Commands) {
-    commands.spawn((WorldCamera, Camera2d, world_projection()));
+    commands.spawn((WorldCamera, Camera2d, world_projection(), RenderLayers::from_layers(&[0, PORTAL_LAYER])));
 }
 
 /// Глаз следует за сущностью игрока, камера — за глазом. Пока оси ввода догоняют новый
@@ -414,6 +419,8 @@ pub(crate) fn sync_entities(
     };
     let mut alive: HashSet<bevy_ecs::entity::Entity> = HashSet::with_capacity(views.entities.len());
     let rebuild_all = std::mem::take(&mut views.rebuild_all);
+    let aperture = eye.map.and_then(|map| ApertureView::new(world, map, eye.level));
+    views.lower_entities.clear();
     let Some(sprite_id) = world.component_id::<GameSprite>() else {
         return;
     };
@@ -446,9 +453,14 @@ pub(crate) fn sync_entities(
             let Some(placement) = world.world_transform(entity) else {
                 continue;
             };
-            if placement.level != eye.level {
+            let below = aperture.as_ref().is_some_and(|portal| portal.lower == placement.level);
+            if placement.level != eye.level && !below {
                 continue;
             }
+            if below {
+                views.lower_entities.insert(entity);
+            }
+            let layer_mask = RenderLayers::layer(if below { LOWER_LAYER } else { 0 });
             alive.insert(entity);
             let target = screen_transform(
                 &placement,
@@ -466,7 +478,7 @@ pub(crate) fn sync_entities(
                         .spawn((
                             target,
                             Visibility::Inherited,
-                            EntityView::new(&target, tick),
+                            EntityView::new(&target, tick, below),
                         ))
                         .id();
                     views.entities.insert(entity, view);
@@ -483,7 +495,8 @@ pub(crate) fn sync_entities(
                     if *visibility != Visibility::Inherited {
                         *visibility = Visibility::Inherited;
                     }
-                    let rebuild = state.built != changed || rebuild_all;
+                    let rebuild = state.built != changed || state.below != below || rebuild_all;
+                    state.below = below;
                     state.built = changed;
                     rebuild
                 }
@@ -496,7 +509,7 @@ pub(crate) fn sync_entities(
             commands.entity(view).despawn_related::<Children>();
             let layers = sprite.resolved_layers();
             let depth = sprite.drawdepth.0;
-            if layers.iter().any(|layer| layer.unshaded)
+            if !below && layers.iter().any(|layer| layer.unshaded)
                 && views.unshaded_depth.is_none_or(|lowest| depth < lowest)
             {
                 // Обычные слои ниже прежней границы теперь могут закрывать светящиеся.
@@ -508,7 +521,7 @@ pub(crate) fn sync_entities(
                 let order = order as f32 * 1e-3;
                 let color = bevy_color(layer.color);
                 // Двойник в маске светящегося: свой цвет или чёрный с той же прозрачностью.
-                let twin = (layer.unshaded || masked).then(|| {
+                let twin = (!below && (layer.unshaded || masked)).then(|| {
                     if layer.unshaded {
                         color
                     } else {
@@ -566,7 +579,7 @@ pub(crate) fn sync_entities(
                                 RenderLayers::layer(UNSHADED_LAYER),
                             ));
                         }
-                        commands.spawn((ChildOf(view), sprite, place, layer_view));
+                        commands.spawn((ChildOf(view), sprite, place, layer_view, layer_mask.clone()));
                     }
                     LayerSource::Texture(path) => {
                         let Some((image, size)) = textures.single(&resources.0, &mut images, path)
@@ -592,7 +605,7 @@ pub(crate) fn sync_entities(
                                 RenderLayers::layer(UNSHADED_LAYER),
                             ));
                         }
-                        commands.spawn((ChildOf(view), sprite, place));
+                        commands.spawn((ChildOf(view), sprite, place, layer_mask.clone()));
                     }
                 }
             }
@@ -732,6 +745,7 @@ pub(crate) fn sync_chunks(
         .and_then(|map| world.get::<Map>(map))
         .map(|map| map.grids().to_vec())
         .unwrap_or_default();
+    let aperture = eye.map.and_then(|map| ApertureView::new(world, map, eye.level));
     let definitions = world.resource::<TileDefinitions>();
     let any_edges = definitions.any_edges();
     let side = CHUNK_SIZE as u32 * PIXELS_PER_TILE as u32;
@@ -742,11 +756,12 @@ pub(crate) fn sync_chunks(
             continue;
         };
         for (position, chunk) in tiles.chunks() {
-            if i32::from(placement.level) + i32::from(position.z) != i32::from(eye.level)
-                || chunk.filled() == 0
-            {
+            let level = i32::from(placement.level) + i32::from(position.z);
+            let below = aperture.as_ref().is_some_and(|portal| i32::from(portal.lower) == level);
+            if (level != i32::from(eye.level) && !below) || chunk.filled() == 0 {
                 continue;
             }
+            let mask = RenderLayers::layer(if below { LOWER_LAYER } else { 0 });
             alive.insert((grid, position));
             // Центр чанка в мировых координатах с учётом положения и поворота грида.
             let half = CHUNK_SIZE as f32 / 2.0;
@@ -777,7 +792,7 @@ pub(crate) fn sync_chunks(
             if let Some((view, drawn)) = views.chunks.get(&(grid, position)).copied()
                 && drawn == modified
             {
-                commands.entity(view).insert(target);
+                commands.entity(view).insert((target, mask));
                 continue;
             }
             // Сборка картинки чанка: строки картинки идут сверху вниз, строки тайлов — снизу вверх.
@@ -856,10 +871,10 @@ pub(crate) fn sync_chunks(
             };
             let view = match views.chunks.get(&(grid, position)) {
                 Some((view, _)) => {
-                    commands.entity(*view).insert((sprite, target));
+                    commands.entity(*view).insert((sprite, target, mask));
                     *view
                 }
-                None => commands.spawn((sprite, target, ChunkView)).id(),
+                None => commands.spawn((sprite, target, ChunkView, mask)).id(),
             };
             views.chunks.insert((grid, position), (view, modified));
         }
