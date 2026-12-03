@@ -46,12 +46,19 @@ impl Material2d for PortalMaterial {
 }
 
 #[derive(Resource)]
-struct Composition {
+pub(crate) struct Composition {
     image: Handle<Image>,
     material: Handle<PortalMaterial>,
     cell: Handle<Mesh>,
     size: UVec2,
     openings: HashMap<IVec2, Entity>,
+    lower_level: Option<i16>,
+}
+
+impl Composition {
+    pub(crate) fn lower_level(&self) -> Option<i16> {
+        self.lower_level
+    }
 }
 
 fn image(size: UVec2) -> Image {
@@ -90,6 +97,7 @@ fn spawn(
         cell,
         size,
         openings: HashMap::new(),
+        lower_level: None,
     });
 }
 
@@ -108,6 +116,7 @@ fn compose(
     let (main_transform, main_projection) = *world_camera;
     let (camera, transform, projection) = &mut *below;
     let mut visible = HashSet::new();
+    composition.lower_level = None;
     let world = &game.0;
     if let Some(window) = window
         && let Some(aperture) = eye.map.and_then(|map| ApertureView::new(world, map, eye.level))
@@ -134,6 +143,9 @@ fn compose(
                     visible.insert(cell);
                 }
             }
+        }
+        if !visible.is_empty() {
+            composition.lower_level = Some(aperture.lower);
         }
     }
     camera.is_active = !visible.is_empty();
@@ -163,5 +175,8 @@ pub(crate) fn build(app: &mut App) {
     embedded_asset!(app, "aperture.wesl");
     app.add_plugins(Material2dPlugin::<PortalMaterial>::default())
         .add_systems(Startup, spawn)
-        .add_systems(Update, compose.after(crate::view::apply_eye));
+        .add_systems(
+            Update,
+            compose.after(crate::view::apply_eye).before(crate::lighting::update_lighting),
+        );
 }
