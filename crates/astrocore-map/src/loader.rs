@@ -377,8 +377,19 @@ impl MapLoadWorldExt for World {
             from_node::<u32>(entry).ok()
         };
         let uid = single_uid("maps")
-            .filter(|uid| single_uid("grids") == Some(*uid))
-            .ok_or_else(|| MapLoadError::Format("этаж требует общий корень Map/MapGrid".into()))?;
+            .ok_or_else(|| MapLoadError::Format("этаж требует один корень Map".into()))?;
+        let declared = root
+            .get("grids")
+            .and_then(DataNode::as_seq)
+            .ok_or_else(|| MapLoadError::Format("у этажа нет списка гридов".into()))?
+            .iter()
+            .map(from_node::<u32>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| MapLoadError::Format(err.to_string()))?;
+        let mut additional: std::collections::BTreeSet<_> = declared.iter().copied().collect();
+        if additional.len() != declared.len() || !additional.remove(&uid) {
+            return Err(MapLoadError::Format("список гридов не содержит общий корень или содержит дубликат".into()));
+        }
         let file_entities = root
             .get("entities")
             .and_then(DataNode::as_seq)
@@ -393,22 +404,27 @@ impl MapLoadWorldExt for World {
                 if root_entry.replace(entry).is_some() {
                     return Err(MapLoadError::Format("повторный UID корня этажа".into()));
                 }
-            } else if entry
-                .get("components")
-                .and_then(DataNode::as_seq)
-                .is_some_and(|nodes| {
-                    nodes.iter().any(|node| {
-                        matches!(
-                            node.get("type").and_then(DataNode::as_str),
-                            Some("Map" | "MapGrid")
-                        )
-                    })
-                })
-            {
-                return Err(MapLoadError::Format(
-                    "у этажа есть дополнительная карта или грид".into(),
-                ));
+                continue;
             }
+            let components = entry.get("components").and_then(DataNode::as_seq);
+            let find = |kind: &str| {
+                components.into_iter().flatten()
+                    .find(|node| node.get("type").and_then(DataNode::as_str) == Some(kind))
+            };
+            if find("Map").is_some() {
+                return Err(MapLoadError::Format("у этажа есть дополнительная карта".into()));
+            }
+            if find("MapGrid").is_some() {
+                let owned = find("Transform")
+                    .and_then(|transform| transform.get("parent"))
+                    .and_then(|parent| from_node::<u32>(parent).ok()) == Some(uid);
+                if !owned || !entry_uid.is_some_and(|grid| additional.remove(&grid)) {
+                    return Err(MapLoadError::Format("дополнительный грид должен принадлежать корню этажа".into()));
+                }
+            }
+        }
+        if !additional.is_empty() {
+            return Err(MapLoadError::Format("в файле отсутствуют объявленные гриды".into()));
         }
         let root_entry =
             root_entry.ok_or_else(|| MapLoadError::Format("нет сущности корня этажа".into()))?;
@@ -876,12 +892,12 @@ fn load(
         // Номера из файла; сущности без родителя, кроме карт и гридов, сохраняются с первой
         // картой файла.
         let home = match target {
-            // Сущности вне карт файла грида сохраняются вместе с гридом.
-            Some(_) => report.grids.first().copied(),
+            Some(target) => target.floor_uid.and_then(|uid| report.uids.get(&uid).copied())
+                .or_else(|| report.grids.first().copied()),
             None => report.maps.first().map(|(entity, _)| *entity),
         };
         if target.is_some()
-            && let Some(&grid) = report.grids.first()
+            && let Some(grid) = home
         {
             let tilemap = tile_ids
                 .iter()
