@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use astrocore_light::{LightMask, OccluderGrid, PointLight, collect_occluders};
+use astrocore_light::{LightMask, OccluderGrid, PointLight, ProjectedLights, collect_occluders};
 use astrocore_map::{ContainerManager, InContainer};
 use astrocore_map::{Transform as GameTransform, TransformWorldExt, WorldTransform};
 use astrocore_net::{ClientNet, Detached};
@@ -127,7 +127,7 @@ pub(crate) struct LightOverlay;
 /// Состояние расчёта света.
 #[derive(Resource, Default)]
 pub(crate) struct LightState {
-    kernels: HashMap<bevy_ecs::entity::Entity, Kernel>,
+    kernels: HashMap<LampKey, Kernel>,
     /// Загруженные маски: прототип → картинка (`None` — не загрузилась).
     masks: HashMap<String, Option<std::sync::Arc<LightMask>>>,
     /// Ключ и маска поля зрения последнего кадра.
@@ -137,9 +137,15 @@ pub(crate) struct LightState {
     unshaded: Option<(Entity, Handle<UnshadedMaterial>)>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum LampKey {
+    Entity(bevy_ecs::entity::Entity),
+    Projection(usize),
+}
+
 /// Источник света кадра.
 struct Lamp {
-    entity: bevy_ecs::entity::Entity,
+    id: LampKey,
     light: PointLight,
     position: astrocore_math::Vec2,
     /// Маска и её поворот в мире.
@@ -320,7 +326,7 @@ pub(crate) fn update_lighting(
             collect_occluders(
                 world,
                 grid_entity,
-                eye.level,
+                grid.map_or(eye.level, |pose| eye.level.saturating_sub(pose.level)),
                 (low.x as i32, low.y as i32),
                 ((high.x - low.x) as i32 + 1, (high.y - low.y) as i32 + 1),
             )
@@ -369,13 +375,43 @@ pub(crate) fn update_lighting(
         lamps.push(Lamp {
             mask: None,
             mask_id: mask,
-            entity,
+            id: LampKey::Entity(entity),
             light: PointLight {
                 radius,
                 ..light.clone()
             },
             position,
         });
+    }
+
+    // Это уже спроецированные точки: исходная сущность соседнего
+    // этажа не обязана быть в PVS клиента.
+    if let Some(projected) = world.get::<ProjectedLights>(map) {
+        let mut near: Vec<_> = projected.lights.iter().enumerate().filter(|(_, sample)| {
+            let away = (sample.position - center).abs();
+            sample.z == eye.level
+                && sample.radius.is_finite()
+                && sample.energy.is_finite()
+                && sample.radius > 0.0
+                && sample.energy > 0.0
+                && away.x <= half.x + sample.radius
+                && away.y <= half.y + sample.radius
+        }).collect();
+        near.sort_by(|(_, a), (_, b)| b.energy.total_cmp(&a.energy));
+        for (index, sample) in near.into_iter().take(6) {
+            lamps.push(Lamp {
+                id: LampKey::Projection(index),
+                light: PointLight {
+                    color: sample.color,
+                    radius: sample.radius.min(MAX_LIGHT_RADIUS),
+                    energy: sample.energy,
+                    ..Default::default()
+                },
+                position: sample.position,
+                mask: None,
+                mask_id: None,
+            });
+        }
     }
 
     // Маски подгружаются один раз на прототип.
@@ -395,7 +431,7 @@ pub(crate) fn update_lighting(
     let mut budget = NEW_LIGHTS_PER_FRAME;
     state
         .kernels
-        .retain(|entity, _| lamps.iter().any(|lamp| lamp.entity == *entity));
+        .retain(|entity, _| lamps.iter().any(|lamp| lamp.id == *entity));
     for lamp in &lamps {
         let local = to_grid(&grid, lamp.position);
         let key = hash_of((
@@ -420,20 +456,20 @@ pub(crate) fn update_lighting(
         ));
         if state
             .kernels
-            .get(&lamp.entity)
+            .get(&lamp.id)
             .is_some_and(|kernel| kernel.key == key)
         {
             continue;
         }
         if budget == 0 {
             // Устаревшее пятно лучше убрать, чем показывать свет сквозь новую стену.
-            state.kernels.remove(&lamp.entity);
+            state.kernels.remove(&lamp.id);
             continue;
         }
         budget -= 1;
         state
             .kernels
-            .insert(lamp.entity, compute_kernel(key, lamp, &occluders, &grid));
+            .insert(lamp.id, compute_kernel(key, lamp, &occluders, &grid));
     }
 
     // Сумма света по точкам.
@@ -442,7 +478,7 @@ pub(crate) fn update_lighting(
             .to_linear();
     let mut buffer = vec![[ambient.red, ambient.green, ambient.blue]; width * height];
     for lamp in &lamps {
-        let Some(kernel) = state.kernels.get(&lamp.entity) else {
+        let Some(kernel) = state.kernels.get(&lamp.id) else {
             continue;
         };
         let color =
