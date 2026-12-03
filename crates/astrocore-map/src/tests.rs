@@ -967,6 +967,7 @@ fn maps_load_under_a_chosen_id_and_take_their_nullspace_along() {
     let options = MapLoadOptions {
         initialize: false,
         map_id: Some(MapId(7)),
+        z: 0,
     };
     let report = world.load_map_with(&node, options).unwrap();
     assert_eq!(report.maps[0].1, MapId(7));
@@ -1137,4 +1138,92 @@ fn grids_save_alone_and_load_onto_another_map_moved_and_turned() {
         world.load_grid(&saved.document, MapId(77), Vec2::ZERO, Angle(0.0)),
         Err(MapLoadError::MapMissing(_))
     ));
+}
+
+#[test]
+fn floor_file_round_trip_preserves_local_tiles_coordinates_and_anchor() {
+    use astrocore_data::parse_yaml;
+
+    let tiles = chunk_base64(|x, y| if x == 0 && y == 0 { (7, 0) } else { (0, 0) });
+    let file = parse_yaml(&format!(
+        r#"meta: {{format: 7, category: Map}}
+maps: [1]
+grids: [1]
+tilemap: {{0: Space, 7: FloorSteel}}
+entities:
+- proto: ""
+  entities:
+  - uid: 1
+    components:
+    - type: Transform
+      pos: 10,20
+    - type: Map
+      mapPaused: True
+    - type: MapGrid
+      chunks:
+        0,0:
+          ind: 0,0
+          tiles: {tiles}
+          version: 7
+  - uid: 2
+    components:
+    - type: Transform
+      parent: 1
+      pos: 0.5,0.5
+      anchored: True
+  - uid: 3
+    components:
+    - type: Transform
+      parent: 2
+      pos: 0.25,0.25
+"#,
+    ))
+    .unwrap();
+
+    let mut world = world();
+    world
+        .resource_mut::<TileDefinitions>()
+        .register("FloorSteel", None, 1);
+    let baseline = world.load_map(&file, false).unwrap();
+    assert!(baseline.errors.is_empty(), "{:?}", baseline.errors);
+    let (map, map_id) = baseline.maps[0];
+    assert_eq!(world.map_coordinates(baseline.uids[&3]).unwrap().z, 0);
+
+    for z in [-1, 2] {
+        let report = world
+            .load_floor(
+                &file,
+                map_id,
+                MapLoadOptions {
+                    z,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(report.maps.is_empty());
+        let grid = report.grids[0];
+        assert_eq!(world.parent(grid), Some(map));
+        assert_eq!(world.parent(report.uids[&3]), Some(report.uids[&2]));
+        let at = world.map_coordinates(report.uids[&3]).unwrap();
+        assert_eq!(
+            (at.map, at.z, at.position),
+            (map_id, z, Vec2::new(10.75, 20.75))
+        );
+        let data = world.get::<MapGrid>(grid).unwrap();
+        assert_eq!(data.tiles_on_level(0).count(), 1);
+        assert_eq!(
+            data.anchored_at(TileCoord::new(0, 0, 0)),
+            &[report.uids[&2]]
+        );
+        let saved = world.save_floor(grid, MapSaveOptions::default()).unwrap();
+        let round_trip = world.load_map(&saved.document, false).unwrap();
+        assert!(round_trip.errors.is_empty(), "{:?}", round_trip.errors);
+        assert_eq!(round_trip.maps.len(), 1);
+        assert_eq!(world.map_coordinates(round_trip.uids[&3]).unwrap().z, 0);
+    }
+
+    let saved = world.save_floor(map, MapSaveOptions::default()).unwrap();
+    assert_eq!(saved.entities, 3, "не экспортировать присоединённые этажи");
+    assert_eq!(world.map_coordinates(baseline.uids[&3]).unwrap().z, 0);
 }

@@ -26,7 +26,7 @@ use bevy_ecs::world::World;
 use crate::container::{CONTAINER_COMPONENT, ContainerKind, ContainerManager};
 use crate::coords::CHUNK_SIZE;
 use crate::grid::{MapGrid, TileDefinitions};
-use crate::loader::{MapFileEntity, MapFileTilemap, MapPreserved};
+use crate::loader::{ImportedFloor, MapFileEntity, MapFileTilemap, MapPreserved};
 use crate::map::Map;
 use crate::transform::Transform;
 
@@ -52,6 +52,8 @@ pub enum MapSaveError {
     Initialized,
     #[error("сущность не грид")]
     NotAGrid,
+    #[error("сущность не корень этажа")]
+    NotAFloor,
 }
 
 /// Настройки сохранения (`SerializationOptions`).
@@ -122,6 +124,13 @@ pub trait MapSaveWorldExt {
     /// Записывает карту со всеми её сущностями в документ формата SS14.
     fn save_map(&mut self, map: Entity, options: MapSaveOptions) -> Result<MapSave, MapSaveError>;
 
+    /// Записывает корень этажа отдельно от остальных этажей карты.
+    fn save_floor(
+        &mut self,
+        root: Entity,
+        options: MapSaveOptions,
+    ) -> Result<MapSave, MapSaveError>;
+
     /// Записывает один грид со всеми его сущностями (`TrySaveGrid` Robust, ADR-0020).
     fn save_grid(&mut self, grid: Entity, options: MapSaveOptions)
     -> Result<MapSave, MapSaveError>;
@@ -144,6 +153,7 @@ struct Saver<'w> {
     next_tile: u32,
     /// Сохраняется один грид: у него `parent: invalid` (ADR-0020).
     grid_root: Option<Entity>,
+    floor_root: Option<Entity>,
 }
 
 impl Saver<'_> {
@@ -208,6 +218,9 @@ impl Saver<'_> {
         };
         children.sort_by_cached_key(key);
         for child in children {
+            if self.floor_root.is_some() && self.world.get::<ImportedFloor>(child).is_some() {
+                continue;
+            }
             self.collect(child, out);
         }
     }
@@ -289,8 +302,16 @@ impl Saver<'_> {
                     plain(format!("{},{}", number(position.x), number(position.y))),
                 );
             }
-            if transform.level() != 0 {
-                map.insert("z", plain(transform.level()));
+            let offset = if self.floor_root == Some(entity) {
+                self.world
+                    .get::<ImportedFloor>(entity)
+                    .map_or(0, |floor| floor.offset_z)
+            } else {
+                0
+            };
+            let level = i32::from(transform.level()) - i32::from(offset);
+            if level != 0 {
+                map.insert("z", plain(level));
             }
             // Флаг пишется, когда он не такой, как у прототипа (`alwaysWrite` Robust).
             let flag = |value: bool| plain(if value { "True" } else { "False" });
@@ -445,6 +466,10 @@ impl Saver<'_> {
                 node.insert("mapPaused", plain("True"));
             }
             written.push(("Map".to_owned(), DataNode::map(node)));
+        } else if self.floor_root == Some(entity)
+            && let Some(floor) = self.world.get::<ImportedFloor>(entity)
+        {
+            written.push(("Map".to_owned(), floor.map_component.clone()));
         }
         if let Some(grid) = self.world.get::<MapGrid>(entity) {
             let node = self.grid(grid);
@@ -607,7 +632,27 @@ impl MapSaveWorldExt for World {
         if component.initialized && !options.allow_initialized {
             return Err(MapSaveError::Initialized);
         }
-        save(self, map, false)
+        save(self, map, false, false)
+    }
+
+    fn save_floor(
+        &mut self,
+        root: Entity,
+        options: MapSaveOptions,
+    ) -> Result<MapSave, MapSaveError> {
+        let imported = self.get::<ImportedFloor>(root);
+        let map = self.get::<Map>(root);
+        if imported.is_none() && map.is_none() {
+            return Err(MapSaveError::NotAFloor);
+        }
+        let initialized = map.is_some_and(|m| m.initialized)
+            || self
+                .get::<MetaData>(root)
+                .is_some_and(|meta| meta.stage == LifeStage::MapInitialized);
+        if initialized && !options.allow_initialized {
+            return Err(MapSaveError::Initialized);
+        }
+        save(self, root, false, true)
     }
 
     fn save_grid(
@@ -624,12 +669,17 @@ impl MapSaveWorldExt for World {
         if initialized && !options.allow_initialized {
             return Err(MapSaveError::Initialized);
         }
-        save(self, grid, true)
+        save(self, grid, true, false)
     }
 }
 
 /// Сохранение карты или одного грида (`root`).
-fn save(this: &mut World, map: Entity, grid_file: bool) -> Result<MapSave, MapSaveError> {
+fn save(
+    this: &mut World,
+    map: Entity,
+    grid_file: bool,
+    floor_file: bool,
+) -> Result<MapSave, MapSaveError> {
     {
         let self_ = this;
         self_.init_resource::<TileDefinitions>();
@@ -645,6 +695,7 @@ fn save(this: &mut World, map: Entity, grid_file: bool) -> Result<MapSave, MapSa
             file_tiles: BTreeMap::new(),
             next_tile: 0,
             grid_root: grid_file.then_some(map),
+            floor_root: floor_file.then_some(map),
         };
         if let Some(file) = world.get::<MapFileTilemap>(map) {
             saver.file_tiles = file.0.clone();
@@ -701,7 +752,10 @@ fn save(this: &mut World, map: Entity, grid_file: bool) -> Result<MapSave, MapSa
         let mut by_prototype: BTreeMap<String, Vec<(u32, DataNode)>> = BTreeMap::new();
         for &entity in &entities {
             let uid = saver.uids[&entity];
-            if world.get::<Map>(entity).is_some() {
+            if world.get::<Map>(entity).is_some()
+                || (saver.floor_root == Some(entity)
+                    && world.get::<ImportedFloor>(entity).is_some())
+            {
                 maps.push(plain(uid));
             }
             if world.get::<MapGrid>(entity).is_some() {

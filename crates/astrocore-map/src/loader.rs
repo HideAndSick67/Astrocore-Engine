@@ -46,6 +46,15 @@ pub struct MapLoadOptions {
     pub initialize: bool,
     /// Номер первой карты файла (`loadmap <id>`); `None` — следующий свободный.
     pub map_id: Option<MapId>,
+    /// Смещение этажа при импорте файла в существующую карту.
+    pub z: i16,
+}
+
+/// Данные корня импортированного этажа, нужные для отдельного экспорта.
+#[derive(bevy_ecs::component::Component, Debug, Clone)]
+pub(crate) struct ImportedFloor {
+    pub map_component: DataNode,
+    pub offset_z: i16,
 }
 
 /// Переименования прототипов сущностей (`migration.yml` SS14): старый идентификатор →
@@ -295,6 +304,7 @@ pub trait MapLoadWorldExt {
             MapLoadOptions {
                 initialize,
                 map_id: None,
+                z: 0,
             },
         )
     }
@@ -303,6 +313,15 @@ pub trait MapLoadWorldExt {
     fn load_map_with(
         &mut self,
         root: &DataNode,
+        options: MapLoadOptions,
+    ) -> Result<MapLoadReport, MapLoadError>;
+
+    /// Присоединяет файл с одним общим корнем Map/MapGrid к существующей карте.
+    /// Принимает относительный этаж через options.z; options.map_id здесь не задаётся.
+    fn load_floor(
+        &mut self,
+        root: &DataNode,
+        map: MapId,
         options: MapLoadOptions,
     ) -> Result<MapLoadReport, MapLoadError>;
 
@@ -323,6 +342,7 @@ struct GridTarget {
     map: Entity,
     offset: Vec2,
     rotation: Angle,
+    floor_uid: Option<u32>,
 }
 
 impl MapLoadWorldExt for World {
@@ -331,7 +351,107 @@ impl MapLoadWorldExt for World {
         root: &DataNode,
         options: MapLoadOptions,
     ) -> Result<MapLoadReport, MapLoadError> {
+        if options.z != 0 {
+            return Err(MapLoadError::Format(
+                "этаж задаётся только при load_floor".into(),
+            ));
+        }
         load(self, root, options, None)
+    }
+
+    fn load_floor(
+        &mut self,
+        root: &DataNode,
+        map: MapId,
+        options: MapLoadOptions,
+    ) -> Result<MapLoadReport, MapLoadError> {
+        let map = self.map_entity(map).ok_or(MapLoadError::MapMissing(map))?;
+        if options.map_id.is_some() {
+            return Err(MapLoadError::Format(
+                "для этажа нельзя задать новый MapId".into(),
+            ));
+        }
+        let single_uid = |key: &str| {
+            let entries = root.get(key)?.as_seq()?;
+            let [entry] = entries else { return None };
+            from_node::<u32>(entry).ok()
+        };
+        let uid = single_uid("maps")
+            .filter(|uid| single_uid("grids") == Some(*uid))
+            .ok_or_else(|| MapLoadError::Format("этаж требует общий корень Map/MapGrid".into()))?;
+        let file_entities = root
+            .get("entities")
+            .and_then(DataNode::as_seq)
+            .ok_or_else(|| MapLoadError::Format("нет списка сущностей этажа".into()))?
+            .iter()
+            .filter_map(|group| group.get("entities").and_then(DataNode::as_seq))
+            .flatten();
+        let mut root_entry = None;
+        for entry in file_entities {
+            let entry_uid = entry.get("uid").and_then(|v| from_node::<u32>(v).ok());
+            if entry_uid == Some(uid) {
+                if root_entry.replace(entry).is_some() {
+                    return Err(MapLoadError::Format("повторный UID корня этажа".into()));
+                }
+            } else if entry
+                .get("components")
+                .and_then(DataNode::as_seq)
+                .is_some_and(|nodes| {
+                    nodes.iter().any(|node| {
+                        matches!(
+                            node.get("type").and_then(DataNode::as_str),
+                            Some("Map" | "MapGrid")
+                        )
+                    })
+                })
+            {
+                return Err(MapLoadError::Format(
+                    "у этажа есть дополнительная карта или грид".into(),
+                ));
+            }
+        }
+        let root_entry =
+            root_entry.ok_or_else(|| MapLoadError::Format("нет сущности корня этажа".into()))?;
+        let components = root_entry
+            .get("components")
+            .and_then(DataNode::as_seq)
+            .ok_or_else(|| MapLoadError::Format("нет компонентов корня этажа".into()))?;
+        let find = |kind: &str| {
+            components
+                .iter()
+                .find(|node| node.get("type").and_then(DataNode::as_str) == Some(kind))
+        };
+        if find("Map").is_none() || find("MapGrid").is_none() {
+            return Err(MapLoadError::Format("у корня нет Map или MapGrid".into()));
+        }
+        if let Some(transform) = find("Transform") {
+            if transform
+                .get("parent")
+                .is_some_and(|v| v.as_str() != Some("invalid"))
+            {
+                return Err(MapLoadError::Format(
+                    "у корня этажа есть родитель в файле".into(),
+                ));
+            }
+            let relative_z = transform
+                .get("z")
+                .map_or(Ok(0), from_node::<i16>)
+                .map_err(|e| MapLoadError::Format(e.to_string()))?;
+            relative_z
+                .checked_add(options.z)
+                .ok_or_else(|| MapLoadError::Format("этаж вне диапазона i16".into()))?;
+        }
+        load(
+            self,
+            root,
+            options,
+            Some(GridTarget {
+                map,
+                offset: Vec2::ZERO,
+                rotation: Angle(0.0),
+                floor_uid: Some(uid),
+            }),
+        )
     }
 
     fn load_grid(
@@ -362,11 +482,13 @@ impl MapLoadWorldExt for World {
             MapLoadOptions {
                 initialize: initialized,
                 map_id: None,
+                z: 0,
             },
             Some(GridTarget {
                 map: map_entity,
                 offset,
                 rotation,
+                floor_uid: None,
             }),
         )
     }
@@ -594,7 +716,18 @@ fn load(
         // Карты и гриды.
         for &(index, entity) in &created {
             let entry = &pending[index];
-            if component(entry, "Map").is_some() {
+            if let Some(node) = component(entry, "Map") {
+                if target.is_some_and(|t| t.floor_uid == Some(entry.uid)) {
+                    let mut map_component = node.clone();
+                    if let Some(fields) = map_component.as_map_mut() {
+                        fields.remove("type");
+                    }
+                    this.entity_mut(entity).insert(ImportedFloor {
+                        map_component,
+                        offset_z: options.z,
+                    });
+                    continue;
+                }
                 let maps = this.get_resource_or_insert_with(crate::map::Maps::default);
                 let id = wanted_id.take().unwrap_or_else(|| {
                     MapId(maps.iter().map(|(id, _)| id.0).max().unwrap_or(0) + 1)
@@ -702,7 +835,7 @@ fn load(
                             parent: Some(target.map),
                             position: target.rotation.rotate(data.pos) + target.offset,
                             rotation: Angle(data.rot.0 + target.rotation.0),
-                            level: data.z,
+                            level: data.z + options.z,
                             anchored,
                             no_rot,
                         },
