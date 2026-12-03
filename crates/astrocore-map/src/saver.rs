@@ -124,6 +124,9 @@ pub trait MapSaveWorldExt {
     /// Записывает карту со всеми её сущностями в документ формата SS14.
     fn save_map(&mut self, map: Entity, options: MapSaveOptions) -> Result<MapSave, MapSaveError>;
 
+    /// Корни файловых этажей одной карты; дубликаты сохраняются для диагностики.
+    fn floor_roots(&self, map: Entity) -> Vec<(i16, Entity)>;
+
     /// Записывает корень этажа отдельно от остальных этажей карты.
     fn save_floor(
         &mut self,
@@ -633,6 +636,21 @@ impl MapSaveWorldExt for World {
             return Err(MapSaveError::Initialized);
         }
         save(self, map, false, false)
+    }
+
+    fn floor_roots(&self, map: Entity) -> Vec<(i16, Entity)> {
+        if self.get::<Map>(map).is_none() {
+            return Vec::new();
+        }
+        let mut roots = vec![(0, map)];
+        if let Some(children) = self.get::<Children>(map) {
+            roots.extend(children.iter().filter_map(|&entity| {
+                self.get::<ImportedFloor>(entity)
+                    .map(|floor| (floor.offset_z, entity))
+            }));
+        }
+        roots.sort_unstable_by_key(|(level, entity)| (*level, *entity));
+        roots
     }
 
     fn save_floor(
