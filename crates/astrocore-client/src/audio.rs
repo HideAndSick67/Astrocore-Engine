@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use astrocore_audio::{
-    AmbientSound, AudioParams, AudioWorldExt, QueuedSound, SoundQueue, SoundSource, SoundStream,
+    AmbientSound, ProjectedAmbients, AudioParams, AudioWorldExt, QueuedSound, SoundQueue, SoundSource, SoundStream,
     SoundStreams, volume_to_gain,
 };
 use astrocore_map::{Transform as GameTransform, TransformWorldExt};
@@ -67,9 +67,21 @@ pub(crate) struct Emitter {
     stream: Option<SoundStream>,
 }
 
-/// Фоновые звуки, которые сейчас играют: сущность игры → проигрыватель.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum AmbientKey {
+    Local(bevy_ecs::entity::Entity),
+    Projected(bevy_ecs::entity::Entity, u64),
+}
+
+struct AmbientPlayer {
+    entity: Entity,
+    ambience: AmbientSound,
+    params: AudioParams,
+}
+
+/// Сущность или виртуальная точка → проигрыватель.
 #[derive(Resource, Default)]
-pub(crate) struct AmbientPlaying(HashMap<bevy_ecs::entity::Entity, Entity>);
+pub(crate) struct AmbientPlaying(HashMap<AmbientKey, AmbientPlayer>);
 
 /// Множитель громкости звука для глаза.
 fn gain(
@@ -209,15 +221,15 @@ pub(crate) fn update_ambient(
     *wait = AMBIENT_PERIOD;
     let world = &mut game.0;
     let listener = astrocore_math::Vec2::new(eye.position.x, eye.position.y);
-    let mut near: Vec<(f32, bevy_ecs::entity::Entity)> = Vec::new();
-    if eye.map.is_some() {
+    let mut near = Vec::new();
+    if let Some(map) = eye.map {
         let mut sources = world.query_filtered::<(
             bevy_ecs::entity::Entity,
             &AmbientSound,
             &GameTransform,
         ), Without<Detached>>();
         for (entity, ambient, transform) in sources.iter(world) {
-            if !ambient.enabled || transform.map() != eye.map {
+            if !ambient.enabled || transform.map() != Some(map) {
                 continue;
             }
             let Some(placement) = world.world_transform(entity) else {
@@ -225,27 +237,44 @@ pub(crate) fn update_ambient(
             };
             let distance = placement.position.distance(listener);
             if placement.level == eye.level && distance <= ambient.range {
-                near.push((distance, entity));
+                near.push((distance, AmbientKey::Local(entity), SoundSource::Entity(entity), ambient.clone()));
+            }
+        }
+        if let Some(projected) = world.get::<ProjectedAmbients>(map) {
+            for sample in &projected.sources {
+                let distance = sample.position.distance(listener);
+                if sample.z == eye.level && sample.ambient.enabled && distance <= sample.ambient.range {
+                    near.push((
+                        distance,
+                        AmbientKey::Projected(map, sample.key),
+                        SoundSource::Position { position: sample.position, z: sample.z },
+                        sample.ambient.clone(),
+                    ));
+                }
             }
         }
     }
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     near.truncate(MAX_AMBIENT_SOUNDS);
 
-    playing.0.retain(|entity, player| {
-        let keep = near.iter().any(|(_, wanted)| wanted == entity);
+    playing.0.retain(|key, player| {
+        let keep = near.iter().any(|(_, wanted, _, data)| wanted == key && data == &player.ambience);
         if !keep {
-            commands.entity(*player).despawn();
+            commands.entity(player.entity).despawn();
         }
         keep
     });
-    for (_, entity) in near {
-        if playing.0.contains_key(&entity) {
+    for (_, key, source, ambient) in near {
+        if let Some(player) = playing.0.get(&key) {
+            if matches!(key, AmbientKey::Projected(..)) {
+                commands.entity(player.entity).insert(Emitter {
+                    source,
+                    params: player.params,
+                    stream: None,
+                });
+            }
             continue;
         }
-        let Some(ambient) = world.get::<AmbientSound>(entity).cloned() else {
-            continue;
-        };
         let Some((path, params)) = world.resolve_sound(&ambient.sound) else {
             continue;
         };
@@ -260,12 +289,11 @@ pub(crate) fn update_ambient(
                 looped: true,
                 ..params
             },
-            source: SoundSource::Entity(entity),
+            source,
             stream: None,
         };
         // Громкость выставит `update_emitters` в этом же кадре.
-        playing
-            .0
-            .insert(entity, spawn_player(&mut commands, handle, &sound, 0.0));
+        let entity = spawn_player(&mut commands, handle, &sound, 0.0);
+        playing.0.insert(key, AmbientPlayer { entity, ambience: ambient, params: sound.params });
     }
 }

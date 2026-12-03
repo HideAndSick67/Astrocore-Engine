@@ -19,9 +19,11 @@ use bevy_ecs::world::World;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 
+mod ambient_projection;
 mod length;
 mod projection;
 
+pub use ambient_projection::{ProjectedAmbient, ProjectedAmbients};
 pub use length::{audio_length, ogg_vorbis_length};
 pub use projection::SoundProjections;
 
@@ -609,6 +611,7 @@ impl GamePlugin for AudioPlugin {
         world.init_resource::<SoundQueue>();
         world.register_data_component::<AmbientSound>();
         world.register_net_serde::<AmbientSound>();
+        world.register_net_serde::<ProjectedAmbients>();
         world.register_net_event::<PlaySound>();
         world.subscribe_net_event::<PlaySound>(receive);
         world.register_net_event::<StopSound>();
