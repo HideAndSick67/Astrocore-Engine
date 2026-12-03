@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Map, MapGrid, TileCoord, TransformWorldExt};
 
+/// Окклюдер пола: закреплённая сущность закрывает обзор через свою клетку.
+/// Образец FloorOccluderComponent.cs Robust/SS14 из KingdomDream
+/// @ bb84097c31a1bab3c6d1712fb9aab865ca1e56c4.
+#[derive(Component, Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FloorOccluder {}
+
 /// Opt-in политика на сущности карты. Без компонента обзор одноэтажный.
 #[derive(Component, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelApertures {
@@ -54,8 +60,17 @@ impl<'a> ApertureView<'a> {
         Some(Self { grids, rules, upper, lower })
     }
 
-    /// Все верхние гриды должны оставлять клетку открытой.
+    /// Все верхние гриды должны оставлять клетку открытой для обзора.
     pub fn contains(&self, world: &World, point: Vec2) -> bool {
+        self.contains_with_occluders(world, point, true)
+    }
+
+    /// Оптика плитки без окклюдеров: игра отдельно определяет акустику и свет.
+    pub fn contains_tile(&self, world: &World, point: Vec2) -> bool {
+        self.contains_with_occluders(world, point, false)
+    }
+
+    fn contains_with_occluders(&self, world: &World, point: Vec2, check_occluders: bool) -> bool {
         if !point.is_finite() {
             return false;
         }
@@ -71,7 +86,9 @@ impl<'a> ApertureView<'a> {
             };
             let coord = TileCoord::containing(pose.to_local(point), z);
             let tile = grid.tile(coord);
-            tile.is_empty() || self.rules.transparent_tiles.contains(&tile.type_id)
+            (tile.is_empty() || self.rules.transparent_tiles.contains(&tile.type_id))
+                && (!check_occluders
+                    || !grid.anchored_at(coord).iter().any(|&entity| world.get::<FloorOccluder>(entity).is_some()))
         })
     }
 }

@@ -16,7 +16,7 @@ mod traversal;
 use astrocore_ecs::{GamePlugin, RegistryWorldExt};
 use bevy_ecs::world::World;
 
-pub use apertures::{ApertureView, LevelApertures};
+pub use apertures::{ApertureView, FloorOccluder, LevelApertures};
 pub use container::{
     CONTAINER_COMPONENT, Container, ContainerError, ContainerGettingInsertedAttempt,
     ContainerGettingRemovedAttempt, ContainerIsInsertingAttempt, ContainerIsRemovingAttempt,
