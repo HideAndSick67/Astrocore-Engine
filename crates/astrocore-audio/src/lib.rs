@@ -20,8 +20,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 
 mod length;
+mod projection;
 
 pub use length::{audio_length, ogg_vorbis_length};
+pub use projection::SoundProjections;
 
 /// Дальность звука по умолчанию в тайлах (`SharedAudioSystem.DefaultSoundRange`).
 pub const DEFAULT_SOUND_RANGE: f32 = 15.0;
@@ -465,6 +467,7 @@ impl AudioWorldExt for World {
         for session in listeners(self, at, params.max_distance, except) {
             self.send_net_event(NetTarget::Session(session), &event);
         }
+        projection::send(self, at, except, &event);
     }
 
     fn play_local(&mut self, sound: &SoundSpecifier, source: SoundSource<Entity>) {
@@ -539,6 +542,7 @@ fn send_entity_sound(
     for session in listeners(world, at, params.max_distance, except) {
         world.send_net_event(NetTarget::Session(session), &event);
     }
+    projection::send(world, at, except, &event);
     true
 }
 
