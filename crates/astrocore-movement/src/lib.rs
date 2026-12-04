@@ -540,6 +540,7 @@ pub struct Prediction {
     pending: VecDeque<MoveInput>,
     /// Последнее состояние персонажа, пришедшее с сервера.
     authoritative: Option<(Entity, Authoritative)>,
+    target: Option<Entity>,
     /// Пришло новое состояние: неподтверждённые кадры нужно пересчитать.
     replay: bool,
 }
@@ -610,12 +611,17 @@ fn predict(world: &mut World) {
     let Some(entity) = world.resource::<ClientNet>().attached else {
         return;
     };
-    if world.get::<InputMover>(entity).is_none() || world.get::<Physics>(entity).is_none() {
+    let target = prediction_target::target(world, entity);
+    if target.is_none() && !prediction_target::is_driving(world, entity) {
         return;
     }
     let dt = world.resource::<GameTime>().frame_time();
     let acked = world.resource::<ClientNet>().last_input;
     let mut prediction = world.resource_mut::<Prediction>();
+    if prediction.target != target {
+        prediction.pending.clear();
+        prediction.target = target;
+    }
     if std::mem::take(&mut prediction.replay) {
         while prediction
             .pending
@@ -625,8 +631,10 @@ fn predict(world: &mut World) {
             prediction.pending.pop_front();
         }
         let frames: Vec<MoveInput> = prediction.pending.iter().copied().collect();
-        for frame in frames {
-            simulate(world, entity, frame.buttons, dt);
+        if let Some(target) = target {
+            for frame in frames {
+                simulate(world, target, frame.buttons, dt);
+            }
         }
     }
 
@@ -639,10 +647,13 @@ fn predict(world: &mut World) {
     };
     prediction.pending.push_back(frame);
     world.send_net_event_to_server(&frame);
-    simulate(world, entity, buttons, dt);
+    if let Some(target) = target {
+        simulate(world, target, buttons, dt);
+    }
 }
 
 fn register_shared(world: &mut World) {
+    prediction_target::register(world);
     world.register_data_component::<InputMover>();
     world.register_data_component::<MovementSpeedModifier>();
     world.register_data_component::<NoRotateOnMove>();
@@ -725,8 +736,13 @@ impl GamePlugin for MovementClientPlugin {
         });
         world.subscribe_broadcast::<StateApplied>(|world, _| {
             let attached = world.resource::<ClientNet>().attached;
-            let authoritative = attached.and_then(|entity| Some((entity, capture(world, entity)?)));
+            let target = attached.and_then(|entity| prediction_target::target(world, entity));
+            let authoritative = target.and_then(|entity| Some((entity, capture(world, entity)?)));
             let mut prediction = world.resource_mut::<Prediction>();
+            if prediction.target != target {
+                prediction.pending.clear();
+                prediction.target = target;
+            }
             prediction.authoritative = authoritative;
             prediction.replay = true;
         });
@@ -735,6 +751,7 @@ impl GamePlugin for MovementClientPlugin {
 }
 
 mod input_relay;
+mod prediction_target;
 pub mod relative;
 pub use input_relay::{bind_input_relay, unbind_input_relay};
 

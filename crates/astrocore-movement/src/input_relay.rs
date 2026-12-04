@@ -1,6 +1,6 @@
 //! Серверный ввод водителя для транспорта. Кадр сети по-прежнему несёт только клавиши:
 //! транспорт выбирает игра, а не клиент. Одна пара водитель–транспорт, без цепочек.
-//! Нет пока: клиентского предсказания транспорта.
+//! Предсказание получает от сервера только признак привязки водительского ввода.
 
 use std::collections::HashMap;
 
@@ -38,6 +38,7 @@ pub fn bind_input_relay(world: &mut World, driver: Entity, vehicle: Entity) -> b
     }
     relays.targets.insert(driver, vehicle);
     relays.drivers.insert(vehicle, driver);
+    crate::prediction_target::set(world, driver, true);
     neutral(world, driver);
     neutral(world, vehicle);
     true
@@ -53,6 +54,7 @@ pub fn unbind_input_relay(world: &mut World, driver: Entity, vehicle: Entity) ->
     }
     relays.targets.remove(&driver);
     relays.drivers.remove(&vehicle);
+    crate::prediction_target::set(world, driver, false);
     neutral(world, driver);
     neutral(world, vehicle);
     true
