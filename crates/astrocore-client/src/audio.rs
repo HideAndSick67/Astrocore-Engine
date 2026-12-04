@@ -110,6 +110,11 @@ fn gain(
     params.gain_at(position.distance(listener))
 }
 
+fn loop_gain(world: &bevy_ecs::world::World, stream: Option<SoundStream>) -> f32 {
+    stream.zip(world.get_resource::<SoundStreams>())
+        .map_or(1.0, |(stream, streams)| streams.loop_gain(stream))
+}
+
 fn spawn_player(
     commands: &mut Commands,
     handle: Handle<AudioSource>,
@@ -155,13 +160,16 @@ pub(crate) fn play_queued(
         _ => return,
     };
     for sound in queued {
-        let volume = gain(&game.0, &eye, sound.source, &sound.params) * master.0;
+        let volume = gain(&game.0, &eye, sound.source, &sound.params)
+            * master.0 * loop_gain(&game.0, sound.stream);
         // Разовый звук, которого не слышно в момент начала, не запускается.
         if volume <= 0.0 && !sound.params.looped {
             continue;
         }
         if let Some(handle) = sounds.load(&resources, &mut assets, &sound.path) {
             spawn_player(&mut commands, handle, &sound, volume);
+        } else if let Some(stream) = sound.stream {
+            game.0.stop_stream(stream);
         }
     }
 }
@@ -178,11 +186,13 @@ pub(crate) fn stop_streams(
         None => Vec::new(),
     };
     for (player, emitter) in &playing {
-        let stop = emitter.stream.is_some_and(|s| stopped.contains(&s))
-            || (emitter.params.looped
-                && emitter.stream.is_some()
-                && matches!(emitter.source, SoundSource::Entity(e) if game.0.get_entity(e).is_err()));
-        if stop {
+        let Some(stream) = emitter.stream else { continue; };
+        if stopped.contains(&stream) {
+            commands.entity(player).despawn();
+        } else if emitter.params.looped
+            && matches!(emitter.source, SoundSource::Entity(e) if game.0.get_entity(e).is_err())
+        {
+            game.0.stop_stream(stream);
             commands.entity(player).despawn();
         }
     }
@@ -196,7 +206,8 @@ pub(crate) fn update_emitters(
     mut playing: Query<(&Emitter, &mut AudioSink)>,
 ) {
     for (emitter, mut sink) in &mut playing {
-        let volume = gain(&game.0, &eye, emitter.source, &emitter.params) * master.0;
+        let volume = gain(&game.0, &eye, emitter.source, &emitter.params)
+            * master.0 * loop_gain(&game.0, emitter.stream);
         sink.set_volume(Volume::Linear(volume));
     }
 }

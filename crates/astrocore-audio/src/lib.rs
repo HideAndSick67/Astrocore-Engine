@@ -271,6 +271,14 @@ pub struct SoundStreams {
     next: u64,
     /// Остановить: слой окна забирает их каждый кадр.
     pub stopped: Vec<SoundStream>,
+    local_loop_gains: HashMap<SoundStream, f32>,
+}
+
+impl SoundStreams {
+    /// Дополнительное линейное затухание управляемой петли, без изменения её базового gain.
+    pub fn loop_gain(&self, stream: SoundStream) -> f32 {
+        self.local_loop_gains.get(&stream).copied().unwrap_or(1.0)
+    }
 }
 
 /// Выданные сервером номера потоков. Ресурс `World` сервера.
@@ -358,6 +366,9 @@ pub trait AudioWorldExt {
         sound: &SoundSpecifier,
         source: SoundSource<Entity>,
     ) -> Option<SoundStream>;
+
+    /// Клиент: изменить линейное затухание своей зацикленной дорожки, не перезапуская её.
+    fn set_local_loop_gain(&mut self, stream: SoundStream, gain: f32);
 
     /// Клиент: остановить поток (`Audio.Stop`).
     fn stop_stream(&mut self, stream: SoundStream);
@@ -494,7 +505,11 @@ impl AudioWorldExt for World {
         let stream = {
             let mut streams = self.get_resource_or_insert_with(SoundStreams::default);
             streams.next += 1;
-            SoundStream(streams.next)
+            let stream = SoundStream(streams.next);
+            if params.looped {
+                streams.local_loop_gains.insert(stream, 1.0);
+            }
+            stream
         };
         self.get_resource_or_insert_with(SoundQueue::default)
             .0
@@ -507,14 +522,23 @@ impl AudioWorldExt for World {
         Some(stream)
     }
 
+    fn set_local_loop_gain(&mut self, stream: SoundStream, gain: f32) {
+        if gain.is_finite()
+            && let Some(mut streams) = self.get_resource_mut::<SoundStreams>()
+            && let Some(current) = streams.local_loop_gains.get_mut(&stream)
+        {
+            *current = gain.clamp(0.0, 1.0);
+        }
+    }
+
     fn stop_stream(&mut self, stream: SoundStream) {
         // Ещё не запущенный звук снимается из очереди.
         if let Some(mut queue) = self.get_resource_mut::<SoundQueue>() {
             queue.0.retain(|sound| sound.stream != Some(stream));
         }
-        self.get_resource_or_insert_with(SoundStreams::default)
-            .stopped
-            .push(stream);
+        let mut streams = self.get_resource_or_insert_with(SoundStreams::default);
+        streams.local_loop_gains.remove(&stream);
+        streams.stopped.push(stream);
     }
 }
 
