@@ -150,6 +150,8 @@ pub struct Eye {
     pub map: Option<bevy_ecs::entity::Entity>,
     pub position: Vec2,
     pub level: i16,
+    /// Этаж визуального прохода; звук и игровой ввод используют этаж тела.
+    pub(crate) render_level: i16,
     /// Поворот глаза (`Eye.Rotation`): против осей ввода игрока (`InputMover`), без них —
     /// против грида под ним; грид на экране стоит ровно и поворачивается вместе с камерой.
     pub rotation: Angle,
@@ -173,6 +175,7 @@ impl Default for Eye {
             map: None,
             position: Vec2::ZERO,
             level: 0,
+            render_level: 0,
             rotation: Angle::ZERO,
             zoom: 1.0,
             lerp: EyeLerp::default(),
@@ -273,6 +276,10 @@ pub(crate) fn follow_player(
     eye.map = transform.map();
     eye.position = Vec2::new(placement.position.x, placement.position.y);
     eye.level = placement.level;
+    eye.render_level = eye
+        .map
+        .and_then(|map| astrocore_map::active_upper_level(world, entity, map, eye.level, placement.position))
+        .unwrap_or(eye.level);
     eye.rotation = rotation;
     // Пока у сущности игрока нет изображения, камера стоит в точке глаза; дальше её ведёт
     // `follow_view` по сглаженному положению.
@@ -419,7 +426,7 @@ pub(crate) fn sync_entities(
     };
     let mut alive: HashSet<bevy_ecs::entity::Entity> = HashSet::with_capacity(views.entities.len());
     let rebuild_all = std::mem::take(&mut views.rebuild_all);
-    let aperture = eye.map.and_then(|map| ApertureView::new(world, map, eye.level));
+    let aperture = eye.map.and_then(|map| ApertureView::new(world, map, eye.render_level));
     views.lower_entities.clear();
     let Some(sprite_id) = world.component_id::<GameSprite>() else {
         return;
@@ -454,7 +461,7 @@ pub(crate) fn sync_entities(
                 continue;
             };
             let below = aperture.as_ref().is_some_and(|portal| portal.lower == placement.level);
-            if placement.level != eye.level && !below {
+            if placement.level != eye.render_level && !below {
                 continue;
             }
             if below {
@@ -745,7 +752,7 @@ pub(crate) fn sync_chunks(
         .and_then(|map| world.get::<Map>(map))
         .map(|map| map.grids().to_vec())
         .unwrap_or_default();
-    let aperture = eye.map.and_then(|map| ApertureView::new(world, map, eye.level));
+    let aperture = eye.map.and_then(|map| ApertureView::new(world, map, eye.render_level));
     let definitions = world.resource::<TileDefinitions>();
     let any_edges = definitions.any_edges();
     let side = CHUNK_SIZE as u32 * PIXELS_PER_TILE as u32;
@@ -758,7 +765,7 @@ pub(crate) fn sync_chunks(
         for (position, chunk) in tiles.chunks() {
             let level = i32::from(placement.level) + i32::from(position.z);
             let below = aperture.as_ref().is_some_and(|portal| i32::from(portal.lower) == level);
-            if (level != i32::from(eye.level) && !below) || chunk.filled() == 0 {
+            if (level != i32::from(eye.render_level) && !below) || chunk.filled() == 0 {
                 continue;
             }
             let mask = RenderLayers::layer(if below { LOWER_LAYER } else { 0 });

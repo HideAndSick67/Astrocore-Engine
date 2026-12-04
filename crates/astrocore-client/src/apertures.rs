@@ -119,15 +119,21 @@ fn compose(
     composition.lower_level = None;
     let world = &game.0;
     if let Some(window) = window
-        && let Some(aperture) = eye.map.and_then(|map| ApertureView::new(world, map, eye.level))
+        && let Some(aperture) = eye.map.and_then(|map| ApertureView::new(world, map, eye.render_level))
     {
         let size = window.physical_size().max(UVec2::ONE);
         if size != composition.size {
             let _ = images.insert(&composition.image, image(size));
-            if let Some(material) = materials.get_mut(&composition.material) {
-                material.screen = size.as_vec2().extend(0.0).extend(0.0);
-            }
             composition.size = size;
+        }
+        let tint = if eye.level == eye.render_level { 0.65 } else { 1.0 };
+        let screen = size.as_vec2().extend(tint).extend(0.0);
+        if materials
+            .get(&composition.material)
+            .is_some_and(|material| material.screen != screen)
+            && let Some(material) = materials.get_mut(&composition.material)
+        {
+            material.screen = screen;
         }
         **transform = *main_transform;
         **projection = main_projection.clone();

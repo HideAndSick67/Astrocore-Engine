@@ -314,12 +314,16 @@ pub(crate) fn update_lighting(
     let min = ((center - half) * scale).floor().as_ivec2();
     let size = ((half * 2.0) * scale).ceil().as_ivec2() + IVec2::ONE;
     let viewport = frame::Viewport { center, half, min, size, scale };
-    let grid_entity = world.get::<GameTransform>(player).and_then(|t| t.grid());
+    let grid_entity = if eye.render_level == eye.level {
+        world.get::<GameTransform>(player).and_then(|t| t.grid())
+    } else {
+        lower::grid(world, map, eye.render_level, center)
+    };
     let fov_origin = (lighting.fov
         && world.get::<astrocore_net::Eye>(player).is_none_or(|eye| eye.draw_fov))
     .then_some(astrocore_math::Vec2::new(eye.position.x, eye.position.y));
     let image = frame::image(
-        world, map, eye.level, grid_entity, &viewport, &lighting, &resources.0,
+        world, map, eye.render_level, grid_entity, &viewport, &lighting, &resources.0,
         &mut state, fov_origin,
     );
 

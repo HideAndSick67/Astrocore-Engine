@@ -9,6 +9,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let below = textureSample(lower_texture, lower_sampler, in.position.xy / screen.xy);
     // Камера нижнего этажа смешивает на прозрачном фоне. Восстанавливаем
     // исходную альфу для нормального смешивания материала камеры мира.
-    let rgb = below.rgb * 0.65 / max(0.0001, below.a);
+    let rgb = below.rgb * screen.z / max(0.0001, below.a);
     return vec4<f32>(rgb, below.a);
 }
