@@ -196,8 +196,11 @@ pub(super) fn image(
     }
 
     // Сумма света по точкам.
+    let ambient = world.get::<astrocore_light::MapAmbientColors>(map)
+        .and_then(|colors| colors.floors.get(&level).copied())
+        .unwrap_or(lighting.ambient);
     let ambient =
-        bevy::color::Color::srgb(lighting.ambient.r, lighting.ambient.g, lighting.ambient.b)
+        bevy::color::Color::srgb(ambient.r, ambient.g, ambient.b)
             .to_linear();
     let mut buffer = vec![[ambient.red, ambient.green, ambient.blue]; width * height];
     for lamp in &lamps {

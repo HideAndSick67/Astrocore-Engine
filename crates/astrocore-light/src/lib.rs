@@ -13,6 +13,8 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use serde::{Deserialize, Serialize};
 
+mod ambient;
+pub use ambient::MapAmbientColors;
 mod projection;
 pub use projection::{ProjectedLight, ProjectedLights};
 
@@ -299,6 +301,7 @@ impl GamePlugin for LightPlugin {
         world.register_net_serde::<PointLight>();
         world.register_net_serde::<Occluder>();
         world.register_net_serde::<ProjectedLights>();
+        world.register_net_serde::<MapAmbientColors>();
     }
 }
 
