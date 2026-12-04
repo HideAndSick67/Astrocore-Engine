@@ -24,7 +24,7 @@ use astrocore_ecs::{
 use astrocore_map::{EntParentChanged, Map, MapWorldExt, Placement, Transform, TransformWorldExt};
 use astrocore_math::{Angle, Box2, Vec2};
 use astrocore_net::{
-    ClientNet, NetEvent, NetEventWorldExt, NetRegistryWorldExt, PlayerDisconnected, Session,
+    ClientNet, NetEvent, NetEventWorldExt, NetRegistryWorldExt, PlayerDetached, PlayerDisconnected, Session,
     StateApplied, StateApplying,
 };
 use astrocore_physics::{BodyType, Fixtures, Physics, PhysicsWorldExt, Pose, step_physics};
@@ -473,7 +473,10 @@ fn apply_queued_input(world: &mut World) {
         let Some(entity) = state.attached else {
             continue;
         };
-        if let Some(mut mover) = world.get_mut::<InputMover>(entity)
+        let Some(recipient) = input_relay::resolve_input_target(world, entity) else {
+            continue;
+        };
+        if let Some(mut mover) = world.get_mut::<InputMover>(recipient)
             && mover.held != frame.buttons
         {
             mover.held = frame.buttons;
@@ -673,6 +676,7 @@ impl GamePlugin for MovementServerPlugin {
     fn build(&self, world: &mut World) {
         register_shared(world);
         world.init_resource::<MoveQueues>();
+        input_relay::install(world);
         world.subscribe_net_event::<MoveInput>(|world, event: &mut NetEvent<MoveInput>| {
             let Some(session) = event.session else {
                 return;
@@ -686,6 +690,9 @@ impl GamePlugin for MovementServerPlugin {
             {
                 queue.push_back(event.event);
             }
+        });
+        world.subscribe_broadcast::<PlayerDetached>(|world, event| {
+            world.resource_mut::<MoveQueues>().queues.remove(&event.session);
         });
         world.subscribe_broadcast::<PlayerDisconnected>(|world, event| {
             world
@@ -727,7 +734,9 @@ impl GamePlugin for MovementClientPlugin {
     }
 }
 
+mod input_relay;
 pub mod relative;
+pub use input_relay::{bind_input_relay, unbind_input_relay};
 
 #[cfg(test)]
 mod tests;
