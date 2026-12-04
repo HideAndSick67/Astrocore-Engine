@@ -7,7 +7,7 @@
 
 mod rsi;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use astrocore_data::{DataFormat, DataNode};
@@ -49,6 +49,7 @@ pub fn normalize_path(path: &str) -> Result<String, ResourceError> {
 #[derive(Resource, Debug, Clone, Default)]
 pub struct Resources {
     roots: Vec<PathBuf>,
+    aliases: BTreeMap<PathBuf, BTreeMap<String, String>>,
 }
 
 impl Resources {
@@ -58,6 +59,25 @@ impl Resources {
         if !self.roots.contains(&root) {
             self.roots.push(root);
         }
+    }
+
+    /// Псевдоним файла внутри подключённого корня. При обходе каталогов файл
+    /// виден под логическим именем один раз: физический путь не дублирует его.
+    /// Прямой файл с логическим именем внутри того же корня важнее псевдонима.
+    pub fn alias_file(
+        &mut self,
+        root: impl AsRef<Path>,
+        logical: &str,
+        physical: &str,
+    ) -> Result<(), ResourceError> {
+        let root = root.as_ref();
+        let logical = normalize_path(logical)?;
+        let physical = normalize_path(physical)?;
+        if logical.is_empty() || physical.is_empty() || logical == physical {
+            return Err(ResourceError::BadPath(logical));
+        }
+        self.aliases.entry(root.to_path_buf()).or_default().insert(logical, physical);
+        Ok(())
     }
 
     /// Подключённые каталоги в порядке приоритета.
@@ -70,8 +90,15 @@ impl Resources {
         let relative = normalize_path(path)?;
         self.roots
             .iter()
-            .map(|root| root.join(&relative))
-            .find(|candidate| candidate.is_file())
+            .find_map(|root| {
+                let direct = root.join(&relative);
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                let physical = self.aliases.get(root)?.get(&relative)?;
+                let candidate = root.join(physical);
+                candidate.is_file().then_some(candidate)
+            })
             .ok_or(ResourceError::NotFound(relative))
     }
 
@@ -114,8 +141,23 @@ impl Resources {
 
         let relative = normalize_path(dir)?;
         let mut found = BTreeSet::new();
+        let prefix = format!("{relative}/");
         for root in &self.roots {
-            walk(root, &root.join(&relative), &mut found);
+            let Some(aliases) = self.aliases.get(root) else {
+                walk(root, &root.join(&relative), &mut found);
+                continue;
+            };
+            let mut local = BTreeSet::new();
+            walk(root, &root.join(&relative), &mut local);
+            for (logical, physical) in aliases {
+                local.remove(physical);
+                if (relative.is_empty() || logical.starts_with(&prefix))
+                    && root.join(physical).is_file()
+                {
+                    local.insert(logical.clone());
+                }
+            }
+            found.extend(local);
         }
         Ok(found.into_iter().collect())
     }
