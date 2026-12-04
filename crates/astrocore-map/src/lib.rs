@@ -3,6 +3,7 @@
 //! и `Robust.Shared/Containers`; этажи Z встроены в координаты и гриды (ADR-0015).
 
 mod apertures;
+mod lower_view;
 mod upper_view;
 mod container;
 mod coords;
@@ -18,6 +19,7 @@ use astrocore_ecs::{GamePlugin, RegistryWorldExt};
 use bevy_ecs::world::World;
 
 pub use apertures::{ApertureView, FloorOccluder, LevelApertures};
+pub use lower_view::{LOOK_DOWN_FORWARD, LowerLevelView, active_lower_view, open_lower_view};
 pub use upper_view::{UpperLevelView, active_upper_level, open_upper_level};
 pub use container::{
     CONTAINER_COMPONENT, Container, ContainerError, ContainerGettingInsertedAttempt,

@@ -22,7 +22,7 @@ use astrocore_console::ConsolePlugin;
 use astrocore_ecs::{GamePlugin, GameWorldExt, MetaData, PreUpdate, RegistryWorldExt, Sync};
 use astrocore_map::{
     ContainerManager, FloorOccluder, LevelApertures, Map, MapGrid, MapPlugin, Transform,
-    UpperLevelView,
+    LowerLevelView, UpperLevelView,
 };
 use bevy_ecs::schedule::{IntoScheduleConfigs, Schedules};
 use bevy_ecs::world::World;
@@ -81,6 +81,7 @@ fn register_engine_components(world: &mut World) {
     world.register_net_component::<MapGrid>();
     world.register_net_serde::<LevelApertures>();
     world.register_net_serde::<UpperLevelView>();
+    world.register_net_serde::<LowerLevelView>();
     world.register_data_component::<FloorOccluder>();
     world.register_net_serde::<FloorOccluder>();
     world.register_net_component::<ContainerManager>();

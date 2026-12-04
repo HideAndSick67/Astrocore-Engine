@@ -152,6 +152,9 @@ pub struct Eye {
     pub level: i16,
     /// Этаж визуального прохода; звук и игровой ввод используют этаж тела.
     pub(crate) render_level: i16,
+    pub(crate) view_offset: Vec2,
+    look_down_blend: f32,
+    look_down_offset: Vec2,
     /// Поворот глаза (`Eye.Rotation`): против осей ввода игрока (`InputMover`), без них —
     /// против грида под ним; грид на экране стоит ровно и поворачивается вместе с камерой.
     pub rotation: Angle,
@@ -176,6 +179,9 @@ impl Default for Eye {
             position: Vec2::ZERO,
             level: 0,
             render_level: 0,
+            view_offset: Vec2::ZERO,
+            look_down_blend: 0.0,
+            look_down_offset: Vec2::ZERO,
             rotation: Angle::ZERO,
             zoom: 1.0,
             lerp: EyeLerp::default(),
@@ -238,6 +244,7 @@ pub(crate) fn follow_player(
     game: Res<Game>,
     views: Res<Views>,
     fixed: Res<Time<Fixed>>,
+    clock: Res<Time<Real>>,
     mut eye: ResMut<Eye>,
     mut camera: Single<&mut Transform, With<WorldCamera>>,
 ) {
@@ -276,16 +283,32 @@ pub(crate) fn follow_player(
     eye.map = transform.map();
     eye.position = Vec2::new(placement.position.x, placement.position.y);
     eye.level = placement.level;
-    eye.render_level = eye
-        .map
-        .and_then(|map| astrocore_map::active_upper_level(world, entity, map, eye.level, placement.position))
-        .unwrap_or(eye.level);
+    let upper = eye.map.and_then(|map| {
+        astrocore_map::active_upper_level(world, entity, map, eye.level, placement.position)
+    });
+    let lower = eye.map.filter(|_| upper.is_none()).and_then(|map| {
+        astrocore_map::active_lower_view(world, entity, map, eye.level, placement.position)
+    });
+    if let Some((_, center)) = lower {
+        eye.look_down_offset = center - eye.position;
+    }
+    let step = clock.delta_secs() / 0.55;
+    eye.look_down_blend = if upper.is_some() {
+        0.0
+    } else if lower.is_some() {
+        (eye.look_down_blend + step).min(1.0)
+    } else {
+        (eye.look_down_blend - step).max(0.0)
+    };
+    let t = eye.look_down_blend;
+    eye.view_offset = eye.look_down_offset * (t * t * (3.0 - 2.0 * t));
+    eye.render_level = upper.or(lower.map(|(level, _)| level)).unwrap_or(eye.level);
     eye.rotation = rotation;
     // Пока у сущности игрока нет изображения, камера стоит в точке глаза; дальше её ведёт
     // `follow_view` по сглаженному положению.
     if !views.entities.contains_key(&entity) {
-        camera.translation.x = eye.position.x;
-        camera.translation.y = eye.position.y;
+        camera.translation.x = eye.position.x + eye.view_offset.x;
+        camera.translation.y = eye.position.y + eye.view_offset.y;
     }
 }
 
@@ -293,6 +316,7 @@ pub(crate) fn follow_player(
 pub(crate) fn follow_view(
     game: Res<Game>,
     views: Res<Views>,
+    eye: Res<Eye>,
     shown: Query<&Transform, (With<EntityView>, Without<WorldCamera>)>,
     mut camera: Single<&mut Transform, With<WorldCamera>>,
 ) {
@@ -302,8 +326,8 @@ pub(crate) fn follow_view(
     if let Some(view) = views.entities.get(&entity)
         && let Ok(transform) = shown.get(*view)
     {
-        camera.translation.x = transform.translation.x;
-        camera.translation.y = transform.translation.y;
+        camera.translation.x = transform.translation.x + eye.view_offset.x;
+        camera.translation.y = transform.translation.y + eye.view_offset.y;
     }
 }
 

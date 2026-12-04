@@ -8,7 +8,8 @@ use std::collections::HashMap;
 
 use astrocore_ecs::EventWorldExt;
 use astrocore_map::{
-    ApertureView, Map, MapGrid, MoveEvent, Transform, TransformWorldExt, active_upper_level,
+    ApertureView, Map, MapGrid, MoveEvent, Transform, TransformWorldExt, active_lower_view,
+    active_upper_level,
 };
 
 use crate::visibility::VisibilityLayers;
@@ -292,6 +293,18 @@ pub fn collect_visible(world: &World, index: &PvsIndex, view: &View, out: &mut V
             })
         };
         collect_floor(world, index, view, &sight, map, upper, in_view, out);
+    } else if let Some((lower, position)) = view.viewer.and_then(|viewer| {
+        active_lower_view(world, viewer, view.map, view.level, view.position)
+    }) {
+        let down = View { position, level: lower, ..*view };
+        let in_view = |entity| {
+            world.world_transform(entity).is_some_and(|at| {
+                at.level == lower
+                    && (at.position - position).abs().max_element() <= view.range
+            })
+        };
+        collect_floor(world, index, &down, &sight, map, lower, in_view, out);
+        return;
     }
     if let Some(aperture) = aperture {
         let in_aperture = |entity| {

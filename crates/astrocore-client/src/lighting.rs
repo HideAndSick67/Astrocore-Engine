@@ -321,7 +321,10 @@ pub(crate) fn update_lighting(
     };
     let fov_origin = (lighting.fov
         && world.get::<astrocore_net::Eye>(player).is_none_or(|eye| eye.draw_fov))
-    .then_some(astrocore_math::Vec2::new(eye.position.x, eye.position.y));
+    .then_some(astrocore_math::Vec2::new(
+        eye.position.x + eye.view_offset.x,
+        eye.position.y + eye.view_offset.y,
+    ));
     let image = frame::image(
         world, map, eye.render_level, grid_entity, &viewport, &lighting, &resources.0,
         &mut state, fov_origin,
