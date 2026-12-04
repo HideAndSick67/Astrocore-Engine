@@ -18,7 +18,8 @@ use crate::{
     view::{Eye, TILE_DEPTH, WorldCamera, world_projection},
 };
 
-pub(crate) const LOWER_LAYER: usize = 2;
+/// Слой презентации нижней палубы. Камера проёмов композитит его в основной вид.
+pub const LOWER_LAYER: usize = 2;
 pub(crate) const PORTAL_LAYER: usize = 3;
 
 #[derive(Component)]
@@ -45,8 +46,10 @@ impl Material2d for PortalMaterial {
     }
 }
 
+/// Состояние прохода нижней палубы. Игровые визуальные системы могут добавить в него
+/// свои эффекты с [`LOWER_LAYER`], не рисуя их поверх закрытых клеток.
 #[derive(Resource)]
-pub(crate) struct Composition {
+pub struct Composition {
     image: Handle<Image>,
     material: Handle<PortalMaterial>,
     cell: Handle<Mesh>,
@@ -56,7 +59,8 @@ pub(crate) struct Composition {
 }
 
 impl Composition {
-    pub(crate) fn lower_level(&self) -> Option<i16> {
+    /// Этаж отрисовки, если в текущем кадре есть хотя бы один видимый проём.
+    pub fn lower_level(&self) -> Option<i16> {
         self.lower_level
     }
 }

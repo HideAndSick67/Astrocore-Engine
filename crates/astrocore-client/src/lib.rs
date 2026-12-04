@@ -25,6 +25,7 @@ use astrocore_net::{ClientNet, ClientTransport};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
+pub use apertures::{Composition as ApertureComposition, LOWER_LAYER as APERTURE_LOWER_RENDER_LAYER};
 pub use audio::MasterVolume;
 pub use input::{Bindings, Cursor, Hovered, KeyboardFocus, PointerCapture, key_name, mouse_name};
 pub use lighting::{Lighting, TEXELS_PER_TILE};
