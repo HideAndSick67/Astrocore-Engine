@@ -370,6 +370,14 @@ pub trait AudioWorldExt {
     /// Клиент: изменить линейное затухание своей зацикленной дорожки, не перезапуская её.
     fn set_local_loop_gain(&mut self, stream: SoundStream, gain: f32);
 
+    /// Клиент: сделать локальный поток с управляемым gain, даже если звук не зациклен.
+    /// Владелец должен вызвать stop_stream после окончания воспроизведения.
+    fn play_local_controlled_stream(
+        &mut self,
+        sound: &SoundSpecifier,
+        source: SoundSource<Entity>,
+    ) -> Option<SoundStream>;
+
     /// Клиент: остановить поток (`Audio.Stop`).
     fn stop_stream(&mut self, stream: SoundStream);
 }
@@ -519,6 +527,16 @@ impl AudioWorldExt for World {
                 source,
                 stream: Some(stream),
             });
+        Some(stream)
+    }
+
+    fn play_local_controlled_stream(
+        &mut self,
+        sound: &SoundSpecifier,
+        source: SoundSource<Entity>,
+    ) -> Option<SoundStream> {
+        let stream = self.play_local_stream(sound, source)?;
+        self.resource_mut::<SoundStreams>().local_loop_gains.entry(stream).or_insert(1.0);
         Some(stream)
     }
 
